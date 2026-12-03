@@ -299,6 +299,10 @@ typedef struct st_quicly_salt_t {
  * target of `app_limited_growth`: twice the largest bytes in flight of the last 5 to 10 minutes (cf. RFC 7661)
  */
 #define QUICLY_APP_LIMITED_GROWTH_LONG_FLIGHT 0x1
+/**
+ * target of `app_limited_growth`: the jumpstart window (`default_jumpstart_packets`), or the initial window if larger
+ */
+#define QUICLY_APP_LIMITED_GROWTH_JUMPSTART 0x2
 
 struct st_quicly_context_t {
     /**
@@ -463,7 +467,7 @@ struct st_quicly_context_t {
          * with `respect_app_limited`, lets app-limited ACKs grow CWND up to the targets selected by the QUICLY_APP_LIMITED_GROWTH_*
          * bits
          */
-        uint8_t app_limited_growth : 1;
+        uint8_t app_limited_growth : 2;
     } egress[1 + QUICLY_NUM_ALT_EGRESS];
 };
 
