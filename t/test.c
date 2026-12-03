@@ -3747,6 +3747,51 @@ static void test_app_limited_growth(void)
     quic_ctx.egress[0].cc.init_cc = saved_init_cc;
 }
 
+static void test_app_limited_growth_jumpstart(void)
+{
+    quicly_init_cc_t *saved_init_cc = quic_ctx.egress[0].cc.init_cc;
+    quic_ctx.egress[0].cc.init_cc = &quicly_cc_reno_init;
+    int saved_respect_app_limited = quic_ctx.egress[0].respect_app_limited;
+    quic_ctx.egress[0].respect_app_limited = 1;
+    quicly_conn_t *client, *server;
+    test_setup_connected_peers(&client, &server);
+    uint32_t mtu = client->egress.max_udp_payload_size, cwnd_initial = client->egress.cc.cwnd_initial;
+
+    /* the target: the initial window without jumpstart, the jumpstart window, or the larger of it and the long flight target */
+    quic_ctx.egress[0].app_limited_growth = QUICLY_APP_LIMITED_GROWTH_JUMPSTART;
+    ok(app_growth_target(client) == cwnd_initial);
+    quic_ctx.egress[0].default_jumpstart_packets = 40;
+    uint32_t jumpstart_cwnd = quicly_cc_calc_initial_cwnd(40, mtu);
+    ok(jumpstart_cwnd > cwnd_initial);
+    ok(app_growth_target(client) == jumpstart_cwnd);
+    quic_ctx.egress[0].app_limited_growth = QUICLY_APP_LIMITED_GROWTH_JUMPSTART | QUICLY_APP_LIMITED_GROWTH_LONG_FLIGHT;
+    client->egress.app_growth.flight_max[1] = jumpstart_cwnd;
+    ok(app_growth_target(client) == 2 * jumpstart_cwnd);
+    memset(&client->egress.app_growth, 0, sizeof(client->egress.app_growth));
+    ok(app_growth_target(client) == jumpstart_cwnd);
+
+    /* app-limited flights of 2 packets grow CWND to the jumpstart window */
+    quic_ctx.egress[0].app_limited_growth = QUICLY_APP_LIMITED_GROWTH_JUMPSTART;
+    quicly_stream_t *stream;
+    ok(quicly_open_stream(client, &stream, 0) == 0);
+    uint8_t zeros[2 * 1500] = {0};
+    for (int i = 0; i != 100; ++i) {
+        ok(quicly_streambuf_egress_write(stream, zeros, 2 * mtu) == 0);
+        ok(transmit(client, server) > 0);
+        quic_now += QUICLY_DELAYED_ACK_TIMEOUT;
+        ok(transmit(server, client) == 1);
+    }
+    ok(client->egress.cc.cwnd == jumpstart_cwnd);
+    ok(client->super.stats.num_packets.lost == 0);
+
+    quicly_free(client);
+    quicly_free(server);
+    quic_ctx.egress[0].app_limited_growth = 0;
+    quic_ctx.egress[0].default_jumpstart_packets = 0;
+    quic_ctx.egress[0].respect_app_limited = saved_respect_app_limited;
+    quic_ctx.egress[0].cc.init_cc = saved_init_cc;
+}
+
 static void test_app_limited_growth_cubic(void)
 {
     quicly_init_cc_t *saved_init_cc = quic_ctx.egress[0].cc.init_cc;
@@ -3872,6 +3917,7 @@ int main(int argc, char **argv)
     subtest("jumpstart-cwnd", test_jumpstart_cwnd);
     subtest("jumpstart", test_jumpstart);
     subtest("app-limited-growth", test_app_limited_growth);
+    subtest("app-limited-growth-jumpstart", test_app_limited_growth_jumpstart);
     subtest("app-limited-growth-cubic", test_app_limited_growth_cubic);
     subtest("ack-for-unsent-pn", test_ack_for_unsent_pn);
     subtest("datagram-frame-amplification-limit", test_datagram_frame_amplification_limit);

@@ -841,12 +841,28 @@ static void app_growth_on_ack(quicly_conn_t *conn, uint64_t flight)
 }
 
 /**
- * returns the CWND up to which app-limited ACKs can grow it
+ * returns the CWND up to which app-limited ACKs can grow it, the largest of the targets
  */
 static uint64_t app_growth_target(quicly_conn_t *conn)
 {
-    uint64_t *max = conn->egress.app_growth.flight_max;
-    return 2 * (max[0] > max[1] ? max[0] : max[1]);
+    uint8_t targets = get_egress_context(conn)->app_limited_growth;
+    uint64_t target = 0;
+
+    if ((targets & QUICLY_APP_LIMITED_GROWTH_JUMPSTART) != 0) {
+        uint32_t packets = get_egress_context(conn)->default_jumpstart_packets;
+        if (packets != 0)
+            target = quicly_cc_calc_initial_cwnd(packets, conn->egress.max_udp_payload_size);
+        if (target < conn->egress.cc.cwnd_initial)
+            target = conn->egress.cc.cwnd_initial;
+    }
+    if ((targets & QUICLY_APP_LIMITED_GROWTH_LONG_FLIGHT) != 0) {
+        uint64_t *max = conn->egress.app_growth.flight_max;
+        uint64_t flight = max[0] > max[1] ? max[0] : max[1];
+        if (target < 2 * flight)
+            target = 2 * flight;
+    }
+
+    return target;
 }
 
 static int is_l4s(quicly_conn_t *conn)
@@ -6795,7 +6811,8 @@ static quicly_error_t handle_ack_frame(quicly_conn_t *conn, struct st_quicly_han
      * would grow W_est beyond the target (its clock is stopped while app-limited) */
     uint32_t app_growth_cap = 0;
     if (get_egress_context(conn)->app_limited_growth != 0 && bytes_acked != 0) {
-        app_growth_on_ack(conn, conn->egress.loss.sentmap.bytes_in_flight + bytes_acked);
+        if ((get_egress_context(conn)->app_limited_growth & QUICLY_APP_LIMITED_GROWTH_LONG_FLIGHT) != 0)
+            app_growth_on_ack(conn, conn->egress.loss.sentmap.bytes_in_flight + bytes_acked);
         uint64_t target = app_growth_target(conn);
         if (!cc_limited && target > conn->egress.cc.cwnd &&
             !(conn->egress.cc.type == &quicly_cc_type_cubic && conn->egress.cc.cwnd >= conn->egress.cc.ssthresh)) {
